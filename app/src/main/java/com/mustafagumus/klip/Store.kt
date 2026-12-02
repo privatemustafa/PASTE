@@ -14,8 +14,14 @@ data class Clip(
     val source: String,
     val w: Int,
     val h: Int,
-    val added: Long
+    val added: Long,
+    val color: Int = 0,          // dominant colour (ARGB), 0 = not analysed
+    val framing: String = "",    // full / amerikan / bel / yakin / detay / ""
+    val person: Int = -1,        // 1 model, 0 no model, -1 unknown
+    val analyzed: Boolean = false
 )
+
+const val INBOX = "inbox"
 
 data class Board(val id: String, val name: String, val clips: List<Clip>)
 
@@ -37,7 +43,9 @@ class Store(private val ctx: Context) {
                         val c = ca.getJSONObject(j)
                         Clip(
                             c.getString("id"), c.getString("file"), c.optString("source"),
-                            c.optInt("w"), c.optInt("h"), c.optLong("added")
+                            c.optInt("w"), c.optInt("h"), c.optLong("added"),
+                            c.optInt("color"), c.optString("framing"), c.optInt("person", -1),
+                            c.optBoolean("analyzed")
                         )
                     }
                 )
@@ -55,6 +63,8 @@ class Store(private val ctx: Context) {
                 ca.put(
                     JSONObject().put("id", c.id).put("file", c.file).put("source", c.source)
                         .put("w", c.w).put("h", c.h).put("added", c.added)
+                        .put("color", c.color).put("framing", c.framing).put("person", c.person)
+                        .put("analyzed", c.analyzed)
                 )
             }
             arr.put(JSONObject().put("id", b.id).put("name", b.name).put("clips", ca))
@@ -62,6 +72,19 @@ class Store(private val ctx: Context) {
         val tmp = File(indexFile.path + ".tmp")
         tmp.writeText(arr.toString())
         tmp.renameTo(indexFile)
+    }
+
+    /** Reload-modify-save, so the share popup and the app never overwrite each other. */
+    fun addClips(boardId: String, clips: List<Clip>): List<Board> {
+        val nb = merge(load(), boardId, clips)
+        save(nb)
+        return nb
+    }
+
+    fun createBoard(name: String): Board {
+        val b = Board(newId(), name, emptyList())
+        save(listOf(b) + load())
+        return b
     }
 
     fun newId(): String = UUID.randomUUID().toString()
@@ -112,6 +135,13 @@ class Store(private val ctx: Context) {
     }
 
     companion object {
+        fun merge(boards: List<Board>, boardId: String, clips: List<Clip>): List<Board> =
+            if (boards.any { it.id == boardId }) {
+                boards.map { if (it.id == boardId) it.copy(clips = clips + it.clips) else it }
+            } else {
+                boards + Board(boardId, if (boardId == INBOX) "Gelen" else "Pano", clips)
+            }
+
         fun extFor(mime: String?): String = when {
             mime == null -> "jpg"
             mime.contains("png") -> "png"

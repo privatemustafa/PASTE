@@ -1,5 +1,7 @@
 name: build
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,3 +19,9 @@ jobs:
         with:
           name: klip-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Klip.apk
+          gh release create "v${{ github.run_number }}" Klip.apk --title "Klip v${{ github.run_number }}" --notes "Otomatik derleme"
