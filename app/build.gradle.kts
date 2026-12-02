@@ -15,6 +15,7 @@ android {
         targetSdk = 34
         versionCode = runNumber
         versionName = "1.$runNumber"
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
     signingConfigs {
         create("klip") {

@@ -7,6 +7,14 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -98,6 +106,14 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
     var webView by remember { mutableStateOf<WebView?>(null) }
     var pageUrl by remember { mutableStateOf((inc as? Incoming.Link)?.url ?: "") }
     var finishedTick by remember { mutableIntStateOf(0) }
+    val reel = (inc as? Incoming.Link)?.url?.let { reelCode(it) } != null
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+
+    fun close() {
+        shown = false
+        scope.launch { delay(230); onDone() }
+    }
 
     fun createBoard(name: String): String {
         val b = store.createBoard(name)
@@ -121,18 +137,26 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                         c,
                         onStarted = {},
                         onFinished = { u -> u?.let { pageUrl = it }; finishedTick++ }
-                    ).also { it.loadUrl(inc.url); webView = it }
+                    ).also { it.loadUrl(reelEmbed(inc.url) ?: inc.url); webView = it }
                 },
                 modifier = Modifier.fillMaxSize().alpha(0f)
             )
         }
         // Scrim: tap outside to close.
-        Box(
-            Modifier.fillMaxSize().background(Color(0x77000000))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { if (!saving) onDone() }
-        )
+        AnimatedVisibility(visible = shown, enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                Modifier.fillMaxSize().background(Color(0x77000000))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { if (!saving) close() }
+            )
+        }
+        AnimatedVisibility(
+            visible = shown,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
+            exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(220))
+        ) {
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                 .background(Color.White)
                 .pointerInput(Unit) { detectTapGestures { } }
@@ -142,8 +166,8 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
             Box(Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFDDDDDD)))
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Klip'e kaydet", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                if (inc is Incoming.Link) {
+                Text(if (reel) "Reel'i kaydet" else "Klip'e kaydet", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                if (inc is Incoming.Link && !reel) {
                     TextButton(onClick = { onOpenApp(pageUrl) }) { Text("Uygulamada aç", color = Color.Black) }
                 }
             }
@@ -163,15 +187,32 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                             TextButton(onClick = { webView?.let { scan.scan(it, prescroll = true) } }) { Text("Tekrar tara", color = Color.Black) }
                         }
                     }
-                    if (scan.found.isNotEmpty()) FoundRow(scan, height = 150)
+                    if (reel) {
+                        val cover = scan.found.firstOrNull()
+                        if (cover != null) {
+                            AsyncImage(
+                                model = cover.file, contentDescription = null, contentScale = ContentScale.Crop,
+                                modifier = Modifier.padding(vertical = 6.dp).height(180.dp).width(110.dp).clip(RoundedCornerShape(6.dp))
+                            )
+                        }
+                        Text("Klip'te açınca uygulamanın içinde oynar.", fontSize = 12.sp, color = Color.Gray)
+                    } else if (scan.found.isNotEmpty()) FoundRow(scan, height = 150)
                 }
                 is Incoming.Images -> {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
                         items(inc.uris) { u ->
-                            AsyncImage(
-                                model = u, contentDescription = null, contentScale = ContentScale.Crop,
-                                modifier = Modifier.height(150.dp).width(110.dp).clip(RoundedCornerShape(6.dp))
-                            )
+                            val isVideo = ctx.contentResolver.getType(u)?.startsWith("video/") == true
+                            if (isVideo) {
+                                Box(
+                                    Modifier.height(150.dp).width(110.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF1E1E1E)),
+                                    contentAlignment = Alignment.Center
+                                ) { Text("▶ Video", color = Color.White) }
+                            } else {
+                                AsyncImage(
+                                    model = u, contentDescription = null, contentScale = ContentScale.Crop,
+                                    modifier = Modifier.height(150.dp).width(110.dp).clip(RoundedCornerShape(6.dp))
+                                )
+                            }
                         }
                     }
                 }
@@ -181,7 +222,11 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
             BoardPicker(boards, boardId, onSelect = { boardId = it }, onCreate = { createBoard(it) })
             Spacer(Modifier.height(12.dp))
 
-            val count = if (inc is Incoming.Images) inc.uris.size else scan.selected.size
+            val count = when {
+                inc is Incoming.Images -> inc.uris.size
+                reel -> if (scan.done) 1 else 0
+                else -> scan.selected.size
+            }
             Button(
                 enabled = count > 0 && !saving,
                 colors = ButtonDefaults.buttonColors(containerColor = Color.Black),
@@ -190,13 +235,25 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                     saving = true
                     val target = boardId
                     when (inc) {
-                        is Incoming.Link -> {
+                        is Incoming.Link -> if (reel) {
+                            val cover = scan.found.firstOrNull()
+                            val link = inc.url
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    val base = if (cover != null) store.importFile(cover.file, cover.ext, link, cover.w, cover.h)
+                                    else store.importBitmap(Store.placeholder(), link)
+                                    store.addClips(target, listOf(tag(store, base.copy(kind = "reel", link = link))))
+                                }
+                                Toast.makeText(ctx, "Reel Klip'e kaydedildi", Toast.LENGTH_SHORT).show()
+                                close()
+                            }
+                        } else {
                             val toSave = scan.found.filter { it.candidate in scan.selected }
                             val source = pageUrl
                             scope.launch {
                                 val n = withContext(Dispatchers.IO) { saveFinds(store, toSave, target, source) }
                                 Toast.makeText(ctx, "$n görsel Klip'e kaydedildi", Toast.LENGTH_SHORT).show()
-                                onDone()
+                                close()
                             }
                         }
                         is Incoming.Images -> {
@@ -208,18 +265,19 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                                     clips.size
                                 }
                                 Toast.makeText(ctx, "$n görsel Klip'e kaydedildi", Toast.LENGTH_SHORT).show()
-                                onDone()
+                                close()
                             }
                         }
                     }
                 }
             ) {
                 if (saving) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                else Text(if (count > 0) "Kaydet ($count)" else "Kaydet")
+                else Text(if (reel) "Kaydet" else if (count > 0) "Kaydet ($count)" else "Kaydet")
             }
-            OutlinedButton(onClick = onDone, enabled = !saving, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            OutlinedButton(onClick = { close() }, enabled = !saving, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Text("Vazgeç", color = Color.Black)
             }
         }
+    }
     }
 }

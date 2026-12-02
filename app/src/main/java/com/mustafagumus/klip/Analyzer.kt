@@ -13,7 +13,7 @@ import java.io.File
 /** On-device tagging: dominant colour (Palette) + person / framing (ML Kit pose). No internet, no cost. */
 object Analyzer {
 
-    data class Result(val color: Int, val framing: String, val person: Int)
+    data class Result(val color: Int, val framing: String, val person: Int, val sig: String)
 
     val FRAMINGS = listOf(
         "full" to "Full body",
@@ -39,6 +39,13 @@ object Analyzer {
         "mor" to 0xFF7B3FB5.toInt(),
         "pembe" to 0xFFE27AB0.toInt()
     )
+
+    private val FAMILY_LABELS = mapOf(
+        "siyah" to "Siyah", "gri" to "Gri", "beyaz" to "Beyaz", "kahve" to "Kahve", "kirmizi" to "Kırmızı",
+        "turuncu" to "Turuncu", "sari" to "Sarı", "yesil" to "Yeşil", "mavi" to "Mavi", "mor" to "Mor", "pembe" to "Pembe"
+    )
+
+    fun familyLabel(key: String): String = FAMILY_LABELS[key] ?: key
 
     private val detector by lazy {
         PoseDetection.getClient(
@@ -86,6 +93,48 @@ object Analyzer {
         return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
+    /** 6×6 colour grid = composition + palette in 216 hex chars. */
+    private fun signatureOf(bmp: Bitmap): String {
+        val s = Bitmap.createScaledBitmap(bmp, 6, 6, true)
+        val sb = StringBuilder()
+        for (y in 0 until 6) for (x in 0 until 6) {
+            val p = s.getPixel(x, y)
+            sb.append("%02x%02x%02x".format((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF))
+        }
+        if (s != bmp) s.recycle()
+        return sb.toString()
+    }
+
+    fun signature(file: File): String {
+        val bmp = try { decodeScaled(file, 96) } catch (e: Throwable) { null } ?: return ""
+        val sig = signatureOf(bmp)
+        bmp.recycle()
+        return sig
+    }
+
+    private fun distance(a: String, b: String): Float {
+        if (a.isEmpty() || a.length != b.length) return 1f
+        var sum = 0.0
+        var i = 0
+        while (i + 1 < a.length) {
+            val d = a.substring(i, i + 2).toInt(16) - b.substring(i, i + 2).toInt(16)
+            sum += (d * d).toDouble()
+            i += 2
+        }
+        return (Math.sqrt(sum / (a.length / 2)) / 255.0).toFloat()
+    }
+
+    /** Lower = more alike: colour/composition grid, plus framing, model and orientation. */
+    fun score(a: Clip, b: Clip): Float {
+        var s = distance(a.sig, b.sig)
+        if (a.framing != b.framing) s += 0.12f
+        if (a.person != b.person) s += 0.15f
+        val ra = if (a.h > 0) a.w.toFloat() / a.h else 1f
+        val rb = if (b.h > 0) b.w.toFloat() / b.h else 1f
+        if ((ra >= 1f) != (rb >= 1f)) s += 0.08f
+        return s
+    }
+
     /** Runs off the main thread. */
     fun analyze(file: File): Result? {
         val bmp = try { decodeScaled(file, 720) } catch (e: Throwable) { null } ?: return null
@@ -125,7 +174,8 @@ object Analyzer {
         } catch (e: Throwable) {
             // detector unavailable: keep colour only
         }
+        val sig = signatureOf(bmp)
         bmp.recycle()
-        return Result(color, framing, person)
+        return Result(color, framing, person, sig)
     }
 }

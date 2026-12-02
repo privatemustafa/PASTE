@@ -16,6 +16,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FabPosition
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +109,8 @@ sealed class Screen {
     data class BoardView(val id: String) : Screen()
     data class Capture(val url: String) : Screen()
     data class Import(val uris: List<Uri>) : Screen()
+    data class Similar(val id: String) : Screen()
+    data class Filtered(val title: String, val filters: Filters) : Screen()
 }
 
 const val ACTION_OPEN_LINK = "com.mustafagumus.klip.OPEN_LINK"
@@ -110,7 +123,7 @@ fun parseShareIntent(i: Intent?): Incoming? {
     return when (i.action) {
         ACTION_OPEN_LINK -> i.getStringExtra("url")?.let { Incoming.Link(it) }
         Intent.ACTION_SEND -> {
-            if (i.type?.startsWith("image/") == true) {
+            if (i.type?.startsWith("image/") == true || i.type?.startsWith("video/") == true) {
                 val u: Uri? = i.getParcelableExtra(Intent.EXTRA_STREAM)
                 u?.let { Incoming.Images(listOf(it)) }
             } else {
@@ -154,6 +167,7 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var homeTab by remember { mutableIntStateOf(0) }
     var viewingId by remember { mutableStateOf<String?>(null) }
+    var viewDraw by remember { mutableStateOf(false) }
     var analyzeTick by remember { mutableIntStateOf(1) }
     var pending by remember { mutableIntStateOf(0) }
     var newVersion by remember { mutableStateOf<Updater.Info?>(null) }
@@ -180,7 +194,7 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
     }
 
     fun deleteClip(c: Clip) {
-        store.fileOf(c).delete()
+        store.deleteFiles(c)
         update(boards.map { b -> b.copy(clips = b.clips.filter { it.id != c.id }) })
     }
 
@@ -193,7 +207,7 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
     // Tag anything not analysed yet (older images, or added while the app was closed).
     LaunchedEffect(analyzeTick) {
         while (true) {
-            val todo = boards.flatMap { it.clips }.filter { !it.analyzed }
+            val todo = boards.flatMap { it.clips }.filter { needsTag(it) }
             pending = todo.size
             val next = todo.firstOrNull() ?: break
             val tagged = withContext(Dispatchers.IO) { tag(store, next) }
@@ -223,7 +237,7 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
 
     when (val s = screen) {
         is Screen.Home -> HomeScreen(
-            boards = boards, store = store, tab = homeTab, onTab = { homeTab = it },
+            boards = boards, store = store,
             pending = pending, update = newVersion, updating = updating,
             onUpdate = {
                 val info = newVersion ?: return@HomeScreen
@@ -239,10 +253,21 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
                 }
             },
             onOpenBoard = { screen = Screen.BoardView(it) },
-            onOpenClip = { viewingId = it },
+            onOpenClip = { viewDraw = false; viewingId = it },
             onCreate = { createBoard(it) },
-            onCapture = { screen = Screen.Capture(it) }
+            onCapture = { screen = Screen.Capture(it) },
+            onOpenFiltered = { title, f -> screen = Screen.Filtered(title, f) }
         )
+
+        is Screen.Filtered -> {
+            BackHandler { screen = Screen.Home }
+            FilteredScreen(
+                title = s.title, clips = boards.flatMap { it.clips }.distinctBy { it.id }, store = store, preset = s.filters,
+                onBack = { screen = Screen.Home },
+                onOpenClip = { viewDraw = false; viewingId = it },
+                onDrawClip = { viewDraw = true; viewingId = it }
+            )
+        }
 
         is Screen.BoardView -> {
             val board = boards.firstOrNull { it.id == s.id }
@@ -253,10 +278,11 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
                 BoardScreen(
                     board = board, store = store,
                     onBack = { screen = Screen.Home },
-                    onOpenClip = { viewingId = it },
+                    onOpenClip = { viewDraw = false; viewingId = it },
+                    onDrawClip = { viewDraw = true; viewingId = it },
                     onRename = { name -> update(boards.map { if (it.id == board.id) it.copy(name = name) else it }) },
                     onDeleteBoard = {
-                        board.clips.forEach { store.fileOf(it).delete() }
+                        board.clips.forEach { store.deleteFiles(it) }
                         update(boards.filter { it.id != board.id })
                         screen = Screen.Home
                     }
@@ -270,6 +296,19 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
             onSave = { id, clips -> addClips(id, clips); afterSave(id) },
             onBack = { screen = Screen.Home }
         )
+
+        is Screen.Similar -> {
+            BackHandler { screen = Screen.Home }
+            val all = boards.flatMap { it.clips }
+            val base = all.firstOrNull { it.id == s.id }
+            if (base == null) LaunchedEffect(Unit) { screen = Screen.Home }
+            else SimilarScreen(
+                base = base, all = all, store = store,
+                onBack = { screen = Screen.Home },
+                onOpenClip = { viewDraw = false; viewingId = it },
+                onDrawClip = { viewDraw = true; viewingId = it }
+            )
+        }
 
         is Screen.Import -> {
             BackHandler { screen = Screen.Home }
@@ -287,12 +326,14 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
         val clip = owner?.clips?.firstOrNull { it.id == id }
         if (clip == null) {
             LaunchedEffect(id) { viewingId = null }
-        } else {
+        } else key(clip.id, viewDraw) {
             ClipViewer(
                 c = clip, store = store, boardName = if (owner.id == INBOX) "Klip" else owner.name,
+                startDrawing = viewDraw,
                 onClose = { viewingId = null },
                 onDelete = { deleteClip(it); viewingId = null },
-                onUpdate = { updateClip(it) }
+                onUpdate = { updateClip(it) },
+                onSimilar = { viewingId = null; screen = Screen.Similar(it.id) }
             )
         }
     }
@@ -300,42 +341,43 @@ fun App(store: Store, incoming: MutableState<Incoming?>) {
 
 @Composable
 fun HomeScreen(
-    boards: List<Board>, store: Store, tab: Int, onTab: (Int) -> Unit,
+    boards: List<Board>, store: Store,
     pending: Int, update: Updater.Info?, updating: Int?, onUpdate: () -> Unit,
     onOpenBoard: (String) -> Unit, onOpenClip: (String) -> Unit,
-    onCreate: (String) -> Unit, onCapture: (String) -> Unit
+    onCreate: (String) -> Unit, onCapture: (String) -> Unit, onOpenFiltered: (String, Filters) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
+    val wide = isWide()
     var naming by remember { mutableStateOf(false) }
-    var filters by remember { mutableStateOf(Filters()) }
-    val all = remember(boards) { boards.flatMap { it.clips }.distinctBy { it.id } }
-    val visibleBoards = boards.filter { it.id != INBOX }
+    val all = remember(boards) { boards.flatMap { it.clips }.distinctBy { it.id }.sortedByDescending { it.added } }
+    val shelves = remember(boards) { buildShelves(boards) }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Klip", fontWeight = FontWeight.Bold) },
-                actions = {
-                    TextButton(onClick = {
-                        val u = clipboard.getText()?.text?.let { extractUrl(it) }
-                        if (u != null) onCapture(u)
-                        else Toast.makeText(ctx, "Panoda link yok", Toast.LENGTH_SHORT).show()
-                    }) { Text("Link yapıştır") }
-                    TextButton(onClick = { onCapture("https://archive.vogue.com") }) { Text("Tarayıcı") }
-                }
-            )
-        },
+        containerColor = Color(0xFFF4F3F1),
+        floatingActionButtonPosition = FabPosition.Center,
         floatingActionButton = {
-            if (tab == 1) {
-                FloatingActionButton(onClick = { naming = true }, containerColor = Color.Black, contentColor = Color.White) {
-                    Icon(Icons.Filled.Add, contentDescription = "Yeni pano")
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(50)).background(Color.Black)
+                        .clickable {
+                            val u = clipboard.getText()?.text?.let { extractUrl(it) }
+                            if (u != null) onCapture(u)
+                            else Toast.makeText(ctx, "Önce bir link kopyala", Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 30.dp, vertical = 16.dp)
+                ) { Text("Link yapıştır", color = Color.White, fontWeight = FontWeight.Medium) }
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    Modifier.size(52.dp).clip(CircleShape).background(Color.White)
+                        .border(1.dp, Color(0x22000000), CircleShape).clickable { naming = true },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.Add, contentDescription = "Yeni pano", tint = Color.Black) }
             }
         }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            if (update != null) {
+        LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+            if (update != null) item {
                 Row(
                     Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -347,50 +389,51 @@ fun HomeScreen(
                     if (updating == null) TextButton(onClick = onUpdate) { Text("Güncelle", color = Color.White, fontWeight = FontWeight.Bold) }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                listOf("Tümü (${all.size})", "Panolar").forEachIndexed { i, label ->
+            item {
+                Box(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 18.dp)) {
+                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("my archive", fontSize = 13.sp, color = Color(0xFF555555), letterSpacing = 1.sp)
+                        Text(
+                            "KLIP", fontFamily = FontFamily.Serif, fontSize = if (wide) 76.sp else 60.sp,
+                            letterSpacing = 4.sp, color = Color.Black
+                        )
+                        if (pending > 0) Text("Etiketleniyor: $pending", fontSize = 11.sp, color = Color.Gray)
+                    }
+                    TextButton(
+                        onClick = { onCapture("https://archive.vogue.com") },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp)
+                    ) { Text("Tarayıcı", color = Color.Black, fontSize = 13.sp) }
+                }
+            }
+            if (all.isEmpty()) {
+                item {
                     Text(
-                        label,
-                        fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal,
-                        color = if (tab == i) Color.Black else Color.Gray,
-                        modifier = Modifier.clickable { onTab(i) }.padding(horizontal = 8.dp, vertical = 10.dp)
+                        "Henüz görsel yok.\nBir sayfada Paylaş → Klip'e ekle'yi seç.",
+                        color = Color.Gray, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(40.dp)
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                if (pending > 0) Text("Etiketleniyor: $pending", fontSize = 11.sp, color = Color.Gray)
-            }
-            if (tab == 0) {
-                ClipGrid(
-                    clips = all, store = store, filters = filters, onFilters = { filters = it },
-                    onOpen = onOpenClip,
-                    empty = if (all.isEmpty()) "Henüz görsel yok. Bir sayfada Paylaş → Klip'e ekle." else "Bu filtrede görsel yok.",
-                    modifier = Modifier.weight(1f)
-                )
-            } else if (visibleBoards.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Pano yok. + ile oluştur ya da her şeyi Tümü'nde tut.", color = Color.Gray)
-                }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    items(visibleBoards, key = { it.id }) { b ->
-                        Column(Modifier.clickable { onOpenBoard(b.id) }) {
-                            Box(Modifier.fillMaxWidth().aspectRatio(0.8f).background(Color(0xFFF0F0F0))) {
-                                b.clips.firstOrNull()?.let {
-                                    AsyncImage(
-                                        model = store.fileOf(it), contentDescription = null,
-                                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-                            Text(b.name, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
-                            Text("${b.clips.size} görsel", color = Color.Gray, fontSize = 12.sp)
-                        }
+                item { CoverFlow(all.take(15), store, wide, onOpenClip) }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onOpenFiltered("Tüm arşiv", Filters()) }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Tüm arşiv", fontFamily = FontFamily.Serif, fontSize = 22.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text("${all.size} görsel   ›", color = Color.Gray, fontSize = 13.sp)
                     }
+                }
+                items(shelves, key = { it.key }) { sh ->
+                    ShelfRow(
+                        sh, store, wide,
+                        onHeader = {
+                            if (sh.boardId != null) onOpenBoard(sh.boardId) else onOpenFiltered(sh.title, sh.filters ?: Filters())
+                        },
+                        onOpen = onOpenClip
+                    )
                 }
             }
         }
@@ -399,9 +442,34 @@ fun HomeScreen(
 }
 
 @Composable
+fun FilteredScreen(
+    title: String, clips: List<Clip>, store: Store, preset: Filters,
+    onBack: () -> Unit, onOpenClip: (String) -> Unit, onDrawClip: (String) -> Unit
+) {
+    var filters by remember { mutableStateOf(preset) }
+    Scaffold(
+        containerColor = Color(0xFFF4F3F1),
+        topBar = {
+            TopAppBar(
+                title = { Text(title, fontFamily = FontFamily.Serif, fontSize = 24.sp) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFFF4F3F1))
+            )
+        }
+    ) { pad ->
+        ClipGrid(
+            clips = clips, store = store, filters = filters, onFilters = { filters = it },
+            onOpen = onOpenClip, onLongPress = onDrawClip,
+            empty = "Bu filtrede görsel yok.", modifier = Modifier.padding(pad)
+        )
+    }
+}
+
+@Composable
 fun BoardScreen(
     board: Board, store: Store,
-    onBack: () -> Unit, onOpenClip: (String) -> Unit, onRename: (String) -> Unit, onDeleteBoard: () -> Unit
+    onBack: () -> Unit, onOpenClip: (String) -> Unit, onDrawClip: (String) -> Unit,
+    onRename: (String) -> Unit, onDeleteBoard: () -> Unit
 ) {
     val ctx = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -412,7 +480,7 @@ fun BoardScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(board.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(board.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Serif, fontSize = 24.sp) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") }
                 },
@@ -433,7 +501,7 @@ fun BoardScreen(
     ) { pad ->
         ClipGrid(
             clips = board.clips, store = store, filters = filters, onFilters = { filters = it },
-            onOpen = onOpenClip,
+            onOpen = onOpenClip, onLongPress = onDrawClip,
             empty = if (board.clips.isEmpty()) "Bu pano boş." else "Bu filtrede görsel yok.",
             modifier = Modifier.padding(pad)
         )
@@ -446,6 +514,42 @@ fun BoardScreen(
             text = { Text("\"${board.name}\" ve içindeki ${board.clips.size} görsel telefondan silinecek.") },
             confirmButton = { TextButton(onClick = { confirmDelete = false; onDeleteBoard() }) { Text("Sil") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Vazgeç") } }
+        )
+    }
+}
+
+@Composable
+fun SimilarScreen(
+    base: Clip, all: List<Clip>, store: Store,
+    onBack: () -> Unit, onOpenClip: (String) -> Unit, onDrawClip: (String) -> Unit
+) {
+    var filters by remember { mutableStateOf(Filters(sort = "benzer")) }
+    val ranked = remember(base, all) {
+        all.filter { it.id != base.id }.sortedBy { Analyzer.score(base, it) }.take(40)
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Benzerler", fontFamily = FontFamily.Serif, fontSize = 24.sp) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } }
+            )
+        }
+    ) { pad ->
+        ClipGrid(
+            clips = ranked, store = store, filters = filters, onFilters = { filters = it },
+            onOpen = onOpenClip, onLongPress = onDrawClip,
+            empty = "Benzer görsel bulunamadı.",
+            modifier = Modifier.padding(pad),
+            header = {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
+                    AsyncImage(
+                        model = store.fileOf(base), contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.height(90.dp).aspectRatio(ratioOf(base))
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Buna en çok benzeyenler: renk, kompozisyon ve kadraja göre.", fontSize = 13.sp, color = Color.DarkGray)
+                }
+            }
         )
     }
 }

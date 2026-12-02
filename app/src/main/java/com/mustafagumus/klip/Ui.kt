@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalFoundationApi::class)
+
 package com.mustafagumus.klip
 
 import android.content.Context
@@ -6,6 +8,31 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.viewinterop.AndroidView
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +44,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -133,7 +161,8 @@ data class Filters(
     val sort: String = "yeni",        // yeni / eski / renk
     val color: String? = null,
     val framing: String? = null,
-    val person: Int? = null
+    val person: Int? = null,
+    val media: Boolean = false
 )
 
 fun applyFilters(clips: List<Clip>, f: Filters): List<Clip> {
@@ -141,11 +170,13 @@ fun applyFilters(clips: List<Clip>, f: Filters): List<Clip> {
     f.color?.let { col -> l = l.filter { Analyzer.family(it.color) == col } }
     f.framing?.let { fr -> l = l.filter { it.framing == fr } }
     f.person?.let { p -> l = l.filter { it.person == p } }
+    if (f.media) l = l.filter { it.kind != "image" }
     return when (f.sort) {
         "eski" -> l.sortedBy { it.added }
         "renk" -> l.sortedWith(
             compareBy<Clip>({ Analyzer.familyIndex(it.color) }, { Analyzer.hue(it.color) }, { -Analyzer.value(it.color) })
         )
+        "benzer" -> l
         else -> l.sortedByDescending { it.added }
     }
 }
@@ -184,16 +215,18 @@ fun FilterBar(f: Filters, onChange: (Filters) -> Unit) {
 @Composable
 fun ClipGrid(
     clips: List<Clip>, store: Store, filters: Filters, onFilters: (Filters) -> Unit,
-    onOpen: (String) -> Unit, empty: String, modifier: Modifier = Modifier
+    onOpen: (String) -> Unit, empty: String, modifier: Modifier = Modifier,
+    onLongPress: (String) -> Unit = {}, header: (@Composable () -> Unit)? = null
 ) {
     val shown = remember(clips, filters) { applyFilters(clips, filters) }
     LazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Fixed(2),
+        columns = StaggeredGridCells.Adaptive(165.dp),
         modifier = modifier,
         contentPadding = PaddingValues(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalItemSpacing = 8.dp
     ) {
+        if (header != null) item(span = StaggeredGridItemSpan.FullLine) { header() }
         item(span = StaggeredGridItemSpan.FullLine) { FilterBar(filters, onFilters) }
         if (shown.isEmpty()) {
             item(span = StaggeredGridItemSpan.FullLine) {
@@ -202,54 +235,210 @@ fun ClipGrid(
         }
         items(shown.size, key = { shown[it].id }) { i ->
             val c = shown[i]
-            val ratio = if (c.w > 0 && c.h > 0) c.w.toFloat() / c.h else 1f
-            AsyncImage(
-                model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().aspectRatio(ratio).clickable { onOpen(c.id) }
-            )
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(ratioOf(c))
+                    .combinedClickable(onClick = { onOpen(c.id) }, onLongClick = { onLongPress(c.id) })
+            ) {
+                AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                if (c.marks.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { c.marks.forEach { drawMark(it) } }
+                if (c.kind != "image") {
+                    Box(
+                        Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xAA000000)).padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) { Text(if (c.kind == "reel") "▶ Reel" else "▶ Video", color = Color.White, fontSize = 10.sp) }
+                }
+            }
         }
     }
 }
 
+fun ratioOf(c: Clip): Float = if (c.w > 0 && c.h > 0) (c.w.toFloat() / c.h).coerceIn(0.3f, 3f) else 1f
+
+fun DrawScope.drawMark(m: Mark) {
+    val w = size.width
+    val h = size.height
+    val col = Color(m.color)
+    if (m.pts.size == 2) {
+        drawCircle(col, radius = m.width * w / 2f, center = Offset(m.pts[0] * w, m.pts[1] * h))
+        return
+    }
+    val path = Path()
+    var k = 0
+    while (k + 1 < m.pts.size) {
+        val x = m.pts[k] * w
+        val y = m.pts[k + 1] * h
+        if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        k += 2
+    }
+    drawPath(path, col, style = Stroke(width = m.width * w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+}
+
+/** Image with its drawings; in drawing mode a finger drag adds a stroke. */
+@Composable
+fun DrawableImage(c: Clip, store: Store, drawing: Boolean, penColor: Int, penWidth: Float, onAdd: (Mark) -> Unit, modifier: Modifier) {
+    val live = remember { mutableStateListOf<Float>() }
+    Box(modifier) {
+        AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+        val input = if (drawing) Modifier.pointerInput(penColor, penWidth) {
+            detectDragGestures(
+                onDragStart = { o ->
+                    live.clear(); live.add(o.x / size.width); live.add(o.y / size.height)
+                },
+                onDrag = { change, _ ->
+                    change.consume()
+                    live.add((change.position.x / size.width).coerceIn(0f, 1f))
+                    live.add((change.position.y / size.height).coerceIn(0f, 1f))
+                },
+                onDragEnd = {
+                    if (live.size >= 2) onAdd(Mark(penColor, penWidth, live.toList()))
+                    live.clear()
+                },
+                onDragCancel = { live.clear() }
+            )
+        }.pointerInput(penColor, penWidth) {
+            detectTapGestures { o -> onAdd(Mark(penColor, penWidth, listOf(o.x / size.width, o.y / size.height))) }
+        } else Modifier
+        Canvas(Modifier.fillMaxSize().then(input)) {
+            c.marks.forEach { drawMark(it) }
+            if (live.size >= 2) drawMark(Mark(penColor, penWidth, live.toList()))
+        }
+    }
+}
+
+private val INSTAGRAM_REEL = Regex("instagram\\.com/(?:[^/?#]+/)?(reel|reels|tv)/([A-Za-z0-9_-]+)")
+
+fun reelCode(url: String): String? = INSTAGRAM_REEL.find(url)?.groupValues?.get(2)
+
+fun reelEmbed(url: String): String? = reelCode(url)?.let { "https://www.instagram.com/reel/$it/embed/" }
+
+@Composable
+fun ReelPlayer(link: String, modifier: Modifier) {
+    AndroidView(
+        factory = { ctx ->
+            makeWebView(ctx, onStarted = {}, onFinished = {}).apply {
+                settings.mediaPlaybackRequiresUserGesture = false
+                setBackgroundColor(android.graphics.Color.BLACK)
+                loadUrl(reelEmbed(link) ?: link)
+            }
+        },
+        onRelease = { it.destroy() },
+        modifier = modifier
+    )
+}
+
+@Composable
+fun VideoPlayer(file: File, modifier: Modifier) {
+    AndroidView(
+        factory = { ctx ->
+            VideoView(ctx).apply {
+                setVideoPath(file.path)
+                val mc = MediaController(ctx)
+                mc.setAnchorView(this)
+                setMediaController(mc)
+                setOnPreparedListener { mp -> mp.isLooping = true; start() }
+            }
+        },
+        onRelease = { it.stopPlayback() },
+        modifier = modifier
+    )
+}
+
+private val PEN_COLORS = listOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFE53935.toInt())
+
 @Composable
 fun ClipViewer(
-    c: Clip, store: Store, boardName: String,
-    onClose: () -> Unit, onDelete: (Clip) -> Unit, onUpdate: (Clip) -> Unit
+    c: Clip, store: Store, boardName: String, startDrawing: Boolean,
+    onClose: () -> Unit, onDelete: (Clip) -> Unit, onUpdate: (Clip) -> Unit, onSimilar: (Clip) -> Unit
 ) {
     val ctx = LocalContext.current
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black)) {
-            AsyncImage(
-                model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Fit,
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            )
-            val host = if (c.source.startsWith("http")) (Uri.parse(c.source).host ?: "") else ""
-            Text(
-                "${c.w}×${c.h}" + (if (host.isNotEmpty()) "  ·  $host" else "") +
-                    (if (!c.analyzed) "  ·  analiz bekliyor" else ""),
-                color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp)
-            ) {
-                item { Pill("Modelli", c.person == 1, dark = true) { onUpdate(c.copy(person = 1, analyzed = true)) } }
-                item { Pill("Modelsiz", c.person == 0, dark = true) { onUpdate(c.copy(person = 0, framing = "", analyzed = true)) } }
-                items(Analyzer.FRAMINGS) { (key, label) ->
-                    Pill(label, c.framing == key, dark = true) {
-                        onUpdate(c.copy(framing = key, person = 1, analyzed = true))
+    var drawing by remember { mutableStateOf(startDrawing && c.kind == "image") }
+    var penColor by remember { mutableStateOf(PEN_COLORS[0]) }
+    var thick by remember { mutableStateOf(false) }
+    Dialog(
+        onDismissRequest = { if (drawing) drawing = false else onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val wide = isWide()
+        val media: @Composable (Modifier) -> Unit = { mod ->
+            Box(mod, contentAlignment = Alignment.Center) {
+                when {
+                    c.kind == "reel" && c.link.isNotEmpty() -> ReelPlayer(c.link, Modifier.fillMaxSize())
+                    c.kind == "video" && c.media.isNotEmpty() -> VideoPlayer(store.mediaOf(c), Modifier.fillMaxSize())
+                    else -> Box(Modifier.aspectRatio(ratioOf(c))) {
+                        DrawableImage(
+                            c, store, drawing, penColor, if (thick) 0.018f else 0.008f,
+                            onAdd = { m -> onUpdate(c.copy(marks = c.marks + m)) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (!drawing) {
+                            Box(
+                                Modifier.align(Alignment.TopEnd).padding(8.dp).size(36.dp).clip(CircleShape)
+                                    .background(Color(0x99000000)).clickable { drawing = true },
+                                contentAlignment = Alignment.Center
+                            ) { Icon(Icons.Filled.Edit, contentDescription = "Çiz", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                        }
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                TextButton(onClick = { shareClips(ctx, store, listOf(c), boardName) }) { Text("Paylaş", color = Color.White) }
-                if (host.isNotEmpty()) {
-                    TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(c.source))) }) {
-                        Text("Kaynak", color = Color.White)
+        }
+        val controls: @Composable () -> Unit = {
+            if (drawing) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PEN_COLORS.forEach { col ->
+                        Box(
+                            Modifier.size(28.dp).clip(CircleShape).background(Color(col))
+                                .border(if (penColor == col) 3.dp else 1.dp, if (penColor == col) Color(0xFF4FC3F7) else Color.Gray, CircleShape)
+                                .clickable { penColor = col }
+                        )
+                    }
+                    Pill(if (thick) "Kalın" else "İnce", true, dark = true) { thick = !thick }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(enabled = c.marks.isNotEmpty(), onClick = { onUpdate(c.copy(marks = c.marks.dropLast(1))) }) { Text("Geri al", color = Color.White) }
+                    TextButton(enabled = c.marks.isNotEmpty(), onClick = { onUpdate(c.copy(marks = emptyList())) }) { Text("Temizle", color = Color(0xFFFF6B6B)) }
+                    TextButton(onClick = { drawing = false }) { Text("Bitti", color = Color.White, fontWeight = FontWeight.Bold) }
+                }
+            } else {
+                val host = if (c.source.startsWith("http")) (Uri.parse(c.source).host ?: "") else ""
+                Text(
+                    (if (c.kind == "reel") "Instagram reel" else "${c.w}×${c.h}") +
+                        (if (host.isNotEmpty() && c.kind != "reel") "  ·  $host" else "") +
+                        (if (!c.analyzed) "  ·  etiketleniyor" else ""),
+                    color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    item { Pill("Modelli", c.person == 1, dark = true) { onUpdate(c.copy(person = 1, analyzed = true)) } }
+                    item { Pill("Modelsiz", c.person == 0, dark = true) { onUpdate(c.copy(person = 0, framing = "", analyzed = true)) } }
+                    items(Analyzer.FRAMINGS) { (key, label) ->
+                        Pill(label, c.framing == key, dark = true) { onUpdate(c.copy(framing = key, person = 1, analyzed = true)) }
                     }
                 }
-                TextButton(onClick = { onDelete(c) }) { Text("Sil", color = Color(0xFFFF6B6B)) }
-                TextButton(onClick = onClose) { Text("Kapat", color = Color.White) }
+                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    TextButton(onClick = { onSimilar(c) }) { Text("Benzer", color = Color.White, fontWeight = FontWeight.Bold) }
+                    TextButton(onClick = { shareClips(ctx, store, listOf(c), boardName) }) { Text("Paylaş", color = Color.White) }
+                    val open = if (c.kind == "reel") c.link else if (host.isNotEmpty()) c.source else ""
+                    if (open.isNotEmpty()) {
+                        TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(open))) }) {
+                            Text(if (c.kind == "reel") "Instagram" else "Kaynak", color = Color.White)
+                        }
+                    }
+                    TextButton(onClick = { onDelete(c) }) { Text("Sil", color = Color(0xFFFF6B6B)) }
+                    TextButton(onClick = onClose) { Text("Kapat", color = Color.White) }
+                }
+            }
+        }
+        if (wide) {
+            Row(Modifier.fillMaxSize().background(Color.Black)) {
+                media(Modifier.weight(1f).fillMaxHeight())
+                Column(Modifier.width(380.dp).fillMaxHeight(), verticalArrangement = Arrangement.Center) { controls() }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().background(Color.Black)) {
+                media(Modifier.weight(1f).fillMaxWidth())
+                controls()
             }
         }
     }
@@ -266,7 +455,7 @@ fun shareClips(ctx: Context, store: Store, clips: List<Clip>, boardName: String)
     } else {
         Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
     }
-    i.type = "image/*"
+    i.type = if (clips.any { it.kind == "video" }) "*/*" else "image/*"
     i.putExtra(Intent.EXTRA_SUBJECT, boardName)
     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     val cd = ClipData.newUri(ctx.contentResolver, boardName, uris[0])
@@ -361,7 +550,146 @@ fun saveFinds(store: Store, toSave: List<Fetcher.Found>, boardId: String, source
     return clips.size
 }
 
+/** Full tagging for new clips; for already-tagged ones only adds the similarity fingerprint (keeps manual edits). */
 fun tag(store: Store, c: Clip): Clip {
-    val r = Analyzer.analyze(store.fileOf(c)) ?: return c.copy(analyzed = true)
-    return c.copy(color = r.color, framing = r.framing, person = r.person, analyzed = true)
+    if (c.analyzed) return c.copy(sig = Analyzer.signature(store.fileOf(c)).ifEmpty { "-" })
+    val r = Analyzer.analyze(store.fileOf(c)) ?: return c.copy(analyzed = true, sig = "-")
+    return c.copy(color = r.color, framing = r.framing, person = r.person, analyzed = true, sig = r.sig.ifEmpty { "-" })
 }
+
+fun needsTag(c: Clip) = !c.analyzed || c.sig.isEmpty()
+
+// ---------- editorial home: cover flow + shelves ----------
+
+data class Shelf(val key: String, val title: String, val clips: List<Clip>, val filters: Filters?, val boardId: String?)
+
+fun buildShelves(boards: List<Board>): List<Shelf> {
+    val all = boards.flatMap { it.clips }.sortedByDescending { it.added }
+    val out = mutableListOf<Shelf>()
+    boards.filter { it.id != INBOX && it.clips.isNotEmpty() }.forEach {
+        out += Shelf("b:" + it.id, it.name, it.clips.sortedByDescending { c -> c.added }, null, it.id)
+    }
+    all.filter { it.kind != "image" }.let { if (it.isNotEmpty()) out += Shelf("media", "Reels & video", it, Filters(media = true), null) }
+    Analyzer.FRAMINGS.forEach { (k, label) ->
+        val l = all.filter { it.framing == k }
+        if (l.isNotEmpty()) out += Shelf("f:$k", label, l, Filters(framing = k), null)
+    }
+    all.filter { it.person == 0 }.let { if (it.isNotEmpty()) out += Shelf("p0", "Modelsiz", it, Filters(person = 0), null) }
+    Analyzer.FAMILIES.forEach { (k, _) ->
+        val l = all.filter { Analyzer.family(it.color) == k }
+        if (l.size >= 2) out += Shelf("c:$k", Analyzer.familyLabel(k), l, Filters(color = k), null)
+    }
+    return out
+}
+
+fun shelfColor(clips: List<Clip>): Color {
+    val top = clips.map { Analyzer.family(it.color) }.filter { it.isNotEmpty() }
+        .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+    val sw = Analyzer.FAMILIES.firstOrNull { it.first == top }?.second ?: 0xFFBDBDBD.toInt()
+    return Color(sw)
+}
+
+@Composable
+fun CoverFlow(clips: List<Clip>, store: Store, wide: Boolean, onOpen: (String) -> Unit) {
+    if (clips.isEmpty()) return
+    val scope = rememberCoroutineScope()
+    val cardW = if (wide) 270.dp else 200.dp
+    val cardH = cardW * 1.25f
+    val state = rememberPagerState(pageCount = { clips.size })
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(32.dp)).background(Color(0xFF0E0E0E))
+    ) {
+        val side = ((maxWidth - cardW) / 2).coerceAtLeast(0.dp)
+        Column {
+            HorizontalPager(
+                state = state,
+                pageSize = PageSize.Fixed(cardW),
+                contentPadding = PaddingValues(horizontal = side),
+                modifier = Modifier.fillMaxWidth().padding(top = 26.dp).height(cardH)
+            ) { page ->
+                val c = clips[page]
+                val off = (state.currentPage - page) + state.currentPageOffsetFraction
+                val a = kotlin.math.abs(off)
+                Box(
+                    Modifier.zIndex(-a)
+                        .graphicsLayer {
+                            rotationY = (off * 42f).coerceIn(-62f, 62f)
+                            translationX = off * size.width * 0.42f
+                            val sc = 1f - (a * 0.13f).coerceAtMost(0.32f)
+                            scaleX = sc
+                            scaleY = sc
+                            alpha = (1f - a * 0.16f).coerceIn(0.3f, 1f)
+                            cameraDistance = 16f * density
+                        }
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            if (page == state.currentPage) onOpen(c.id)
+                            else scope.launch { state.animateScrollToPage(page) }
+                        }
+                ) {
+                    AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    if (c.marks.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { c.marks.forEach { drawMark(it) } }
+                }
+            }
+            val cur = clips.getOrNull(state.currentPage)
+            val host = cur?.source?.let { if (it.startsWith("http")) Uri.parse(it).host?.removePrefix("www.") else null }
+            val caption = listOfNotNull(
+                if (cur?.kind == "reel") "Reel" else cur?.framing?.let { Analyzer.framingLabel(it) }?.takeIf { it.isNotEmpty() },
+                host
+            ).joinToString("  ·  ")
+            Text(
+                caption.ifEmpty { "Son kaydedilenler" },
+                color = Color(0xCCFFFFFF), fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 14.dp, bottom = 18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun ShelfRow(shelf: Shelf, store: Store, wide: Boolean, onHeader: () -> Unit, onOpen: (String) -> Unit) {
+    val coverH = if (wide) 210.dp else 150.dp
+    val bar = remember(shelf.clips) { shelfColor(shelf.clips) }
+    Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onHeader).padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(shelf.title, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.weight(1f))
+            Text("${shelf.clips.size} görsel", color = Color.Gray, fontSize = 13.sp)
+            Text("   ›", color = Color.Gray, fontSize = 18.sp)
+        }
+        Box(Modifier.fillMaxWidth().height(coverH + 22.dp)) {
+            LazyRow(contentPadding = PaddingValues(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(shelf.clips.take(24), key = { it.id }) { c ->
+                    Box(
+                        Modifier.height(coverH).aspectRatio(ratioOf(c).coerceIn(0.62f, 1.4f))
+                            .clip(RoundedCornerShape(3.dp)).clickable { onOpen(c.id) }
+                    ) {
+                        AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        if (c.marks.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { c.marks.forEach { drawMark(it) } }
+                        if (c.kind != "image") {
+                            Text(
+                                "▶", color = Color.White, fontSize = 11.sp,
+                                modifier = Modifier.align(Alignment.TopStart).padding(5.dp).background(Color(0x99000000)).padding(horizontal = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            // the shelf: a translucent bar in the shelf's dominant colour, like a ledge the images sit in
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp).fillMaxWidth().height(coverH * 0.42f)
+                    .clip(RoundedCornerShape(10.dp)).background(bar.copy(alpha = 0.55f))
+            ) {
+                Box(Modifier.align(Alignment.CenterStart).padding(start = 9.dp).size(7.dp).clip(CircleShape).background(Color(0xB3FFFFFF)))
+                Box(Modifier.align(Alignment.CenterEnd).padding(end = 9.dp).size(7.dp).clip(CircleShape).background(Color(0xB3FFFFFF)))
+            }
+        }
+    }
+}
+
+@Composable
+fun isWide(): Boolean = LocalConfiguration.current.screenWidthDp >= 600
