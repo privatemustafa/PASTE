@@ -16,6 +16,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.unit.em
 import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.size
@@ -351,94 +354,120 @@ fun HomeScreen(
     val wide = isWide()
     var naming by remember { mutableStateOf(false) }
     val all = remember(boards) { boards.flatMap { it.clips }.distinctBy { it.id }.sortedByDescending { it.added } }
-    val shelves = remember(boards) { buildShelves(boards) }
+    val myBoards = remember(boards) { boards.filter { it.id != INBOX } }
 
     Scaffold(
-        containerColor = Color(0xFFF4F3F1),
+        containerColor = Paper,
         floatingActionButtonPosition = FabPosition.Center,
         floatingActionButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.clip(RoundedCornerShape(50)).background(Color.Black)
-                        .clickable {
+                    Modifier.shadow(16.dp, RoundedCornerShape(50), ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
+                        .clip(RoundedCornerShape(50)).background(Ink)
+                        .pressable {
                             val u = clipboard.getText()?.text?.let { extractUrl(it) }
                             if (u != null) onCapture(u)
                             else Toast.makeText(ctx, "Önce bir link kopyala", Toast.LENGTH_SHORT).show()
                         }
-                        .padding(horizontal = 30.dp, vertical = 16.dp)
-                ) { Text("Link yapıştır", color = Color.White, fontWeight = FontWeight.Medium) }
+                        .padding(horizontal = 30.dp, vertical = 17.dp)
+                ) { Text("Link yapıştır", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 15.sp) }
                 Spacer(Modifier.width(10.dp))
                 Box(
-                    Modifier.size(52.dp).clip(CircleShape).background(Color.White)
-                        .border(1.dp, Color(0x22000000), CircleShape).clickable { naming = true },
+                    Modifier.shadow(16.dp, CircleShape, ambientColor = Color(0x26000000), spotColor = Color(0x26000000))
+                        .size(54.dp).clip(CircleShape).background(Color.White).pressable { naming = true },
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.Add, contentDescription = "Yeni pano", tint = Color.Black) }
+                ) { Icon(Icons.Filled.Add, contentDescription = "Yeni pano", tint = Ink) }
             }
         }
     ) { pad ->
-        LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
-            if (update != null) item {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(if (wide) 340.dp else 300.dp),
+            modifier = Modifier.padding(pad).fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 120.dp)
+        ) {
+            if (update != null) item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(
-                    Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 16.dp, vertical = 10.dp),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(16.dp)).background(Ink)
+                        .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        if (updating != null) "İndiriliyor… %$updating" else "Yeni sürüm hazır (${update.name})",
-                        color = Color.White, modifier = Modifier.weight(1f)
+                        if (updating != null) "İndiriliyor… %$updating" else "Yeni sürüm hazır",
+                        color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f)
                     )
-                    if (updating == null) TextButton(onClick = onUpdate) { Text("Güncelle", color = Color.White, fontWeight = FontWeight.Bold) }
+                    if (updating == null) TextButton(onClick = onUpdate) { Text("Güncelle", color = Color.White, fontWeight = FontWeight.SemiBold) }
                 }
             }
-            item {
-                Box(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 18.dp)) {
-                    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("my archive", fontSize = 13.sp, color = Color(0xFF555555), letterSpacing = 1.sp)
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp, top = 22.dp, bottom = 22.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Arşiv", fontSize = 20.sp, color = Color(0xFF6E6C69), letterSpacing = (-0.02).em)
                         Text(
-                            "KLIP", fontFamily = FontFamily.Serif, fontSize = if (wide) 76.sp else 60.sp,
-                            letterSpacing = 4.sp, color = Color.Black
+                            "Klip", fontSize = if (wide) 72.sp else 60.sp, fontWeight = FontWeight.Medium,
+                            color = Color(0xFF3A3937), letterSpacing = (-0.035).em, lineHeight = if (wide) 74.sp else 62.sp
                         )
-                        if (pending > 0) Text("Etiketleniyor: $pending", fontSize = 11.sp, color = Color.Gray)
+                        if (pending > 0) Text("$pending görsel etiketleniyor…", fontSize = 12.sp, color = Muted)
                     }
-                    TextButton(
-                        onClick = { onCapture("https://archive.vogue.com") },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp)
-                    ) { Text("Tarayıcı", color = Color.Black, fontSize = 13.sp) }
+                    Box(
+                        Modifier.padding(top = 6.dp).clip(RoundedCornerShape(50)).background(Chip)
+                            .pressable { onCapture("https://archive.vogue.com") }.padding(horizontal = 14.dp, vertical = 9.dp)
+                    ) { Text("Tarayıcı", fontSize = 13.sp, color = Ink, fontWeight = FontWeight.Medium) }
                 }
             }
             if (all.isEmpty()) {
-                item {
-                    Text(
-                        "Henüz görsel yok.\nBir sayfada Paylaş → Klip'e ekle'yi seç.",
-                        color = Color.Gray, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(40.dp)
-                    )
-                }
-            } else {
-                item { CoverFlow(all.take(15), store, wide, onOpenClip) }
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onOpenFiltered("Tüm arşiv", Filters()) }
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Tüm arşiv", fontFamily = FontFamily.Serif, fontSize = 22.sp)
-                        Spacer(Modifier.weight(1f))
-                        Text("${all.size} görsel   ›", color = Color.Gray, fontSize = 13.sp)
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 40.dp)) {
+                        Text("Henüz görsel yok.", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Bir sayfada Paylaş → Klip'e ekle'yi seç ya da bir link kopyalayıp aşağıdaki butona bas.", color = Muted, fontSize = 14.sp)
                     }
                 }
-                items(shelves, key = { it.key }) { sh ->
-                    ShelfRow(
-                        sh, store, wide,
-                        onHeader = {
-                            if (sh.boardId != null) onOpenBoard(sh.boardId) else onOpenFiltered(sh.title, sh.filters ?: Filters())
-                        },
-                        onOpen = onOpenClip
-                    )
+            } else {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    SectionHeader("Son eklenenler", "${all.size} görsel") { onOpenFiltered("Tüm arşiv", Filters()) }
                 }
+                item(span = { GridItemSpan(maxLineSpan) }) { RecentStrip(all.take(20), store, wide, onOpenClip) }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 40.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Text("Panolar", fontSize = 30.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.03).em, color = Ink)
+                    Spacer(Modifier.width(10.dp))
+                    Text("${myBoards.size}", fontSize = 15.sp, color = Muted, modifier = Modifier.padding(bottom = 5.dp))
+                }
+            }
+            if (myBoards.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(22.dp).clip(RoundedCornerShape(20.dp))
+                            .border(1.dp, Color(0x1A000000), RoundedCornerShape(20.dp)).pressable { naming = true }.padding(24.dp)
+                    ) {
+                        Text("İlk panonu oluştur", fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                        Text("Bir çekim, müşteri ya da his için. Görselleri kaydederken seçersin.", color = Muted, fontSize = 13.sp)
+                    }
+                }
+            } else {
+                items(myBoards, key = { it.id }) { b -> BoardStack(b, store) { onOpenBoard(b.id) } }
             }
         }
     }
     if (naming) NameDialog("Yeni pano", "", onDismiss = { naming = false }) { naming = false; onCreate(it) }
+}
+
+@Composable
+fun SectionHeader(title: String, meta: String, onSeeAll: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 22.dp, end = 16.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 30.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.03).em, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(meta, fontSize = 13.sp, color = Muted)
+        }
+        SeeAll(onClick = onSeeAll)
+    }
 }
 
 @Composable
@@ -448,12 +477,12 @@ fun FilteredScreen(
 ) {
     var filters by remember { mutableStateOf(preset) }
     Scaffold(
-        containerColor = Color(0xFFF4F3F1),
+        containerColor = Paper,
         topBar = {
             TopAppBar(
-                title = { Text(title, fontFamily = FontFamily.Serif, fontSize = 24.sp) },
+                title = { Text(title, fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.03).em) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFFF4F3F1))
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)
             )
         }
     ) { pad ->
@@ -478,15 +507,17 @@ fun BoardScreen(
     var filters by remember { mutableStateOf(Filters()) }
 
     Scaffold(
+        containerColor = Paper,
         topBar = {
             TopAppBar(
-                title = { Text(board.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Serif, fontSize = 24.sp) },
+                title = { Text(board.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.03).em) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") }
                 },
                 actions = {
                     TextButton(onClick = { shareClips(ctx, store, applyFilters(board.clips, filters), board.name) }) {
-                        Text("Drive'a yedekle")
+                        Text("Drive'a yedekle", color = Ink)
                     }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Menü") }
@@ -528,9 +559,11 @@ fun SimilarScreen(
         all.filter { it.id != base.id }.sortedBy { Analyzer.score(base, it) }.take(40)
     }
     Scaffold(
+        containerColor = Paper,
         topBar = {
             TopAppBar(
-                title = { Text("Benzerler", fontFamily = FontFamily.Serif, fontSize = 24.sp) },
+                title = { Text("Benzerler", fontSize = 26.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.03).em) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } }
             )
         }
@@ -565,6 +598,7 @@ fun makeWebView(ctx: android.content.Context, onStarted: (String?) -> Unit, onFi
         settings.displayZoomControls = false
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        webChromeClient = android.webkit.WebChromeClient()
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val scheme = request?.url?.scheme ?: return false
@@ -682,6 +716,7 @@ fun ImportScreen(
     var boardId by remember { mutableStateOf(INBOX) }
     var saving by remember { mutableStateOf(false) }
     Scaffold(
+        containerColor = Paper,
         topBar = {
             TopAppBar(
                 title = { Text("${uris.size} görsel ekle") },

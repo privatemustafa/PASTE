@@ -23,8 +23,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
-import android.widget.MediaController
-import android.widget.VideoView
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
+import android.webkit.WebChromeClient
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
@@ -33,6 +36,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.zIndex
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.Typography
+import androidx.compose.ui.composed
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,6 +106,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
@@ -96,32 +123,70 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.resume
 
-@Composable
-fun KlipTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color.Black, onPrimary = Color.White,
-            secondaryContainer = Color(0xFFE8E8E8), onSecondaryContainer = Color.Black,
-            background = Color.White, surface = Color.White
-        ),
-        content = content
+val Paper = Color(0xFFF2F1EE)
+val Ink = Color(0xFF1A1A1A)
+val Muted = Color(0xFF8A8885)
+val Chip = Color(0xFFE5E3DF)
+
+val InterTight = FontFamily(
+    Font(R.font.intertight_light, FontWeight.Light),
+    Font(R.font.intertight_regular, FontWeight.Normal),
+    Font(R.font.intertight_medium, FontWeight.Medium),
+    Font(R.font.intertight_semibold, FontWeight.SemiBold)
+)
+
+private fun klipTypography(): Typography {
+    val t = Typography()
+    fun TextStyle.f(track: Float) = copy(fontFamily = InterTight, letterSpacing = track.em)
+    return Typography(
+        displayLarge = t.displayLarge.f(-0.03f), displayMedium = t.displayMedium.f(-0.03f), displaySmall = t.displaySmall.f(-0.025f),
+        headlineLarge = t.headlineLarge.f(-0.025f), headlineMedium = t.headlineMedium.f(-0.02f), headlineSmall = t.headlineSmall.f(-0.02f),
+        titleLarge = t.titleLarge.f(-0.015f), titleMedium = t.titleMedium.f(-0.01f), titleSmall = t.titleSmall.f(0f),
+        bodyLarge = t.bodyLarge.f(0f), bodyMedium = t.bodyMedium.f(0f), bodySmall = t.bodySmall.f(0.005f),
+        labelLarge = t.labelLarge.f(0f), labelMedium = t.labelMedium.f(0.01f), labelSmall = t.labelSmall.f(0.015f)
     )
 }
 
 @Composable
+fun KlipTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = Ink, onPrimary = Color.White,
+            secondaryContainer = Chip, onSecondaryContainer = Ink,
+            background = Paper, surface = Paper, onSurface = Ink, onBackground = Ink
+        ),
+        typography = klipTypography(),
+        content = content
+    )
+}
+
+/** Tap feedback: a quick spring shrink instead of a ripple. */
+fun Modifier.pressable(onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier = composed {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val sc by animateFloatAsState(if (pressed) 0.97f else 1f, spring(dampingRatio = 1f, stiffness = 2200f), label = "press")
+    this.graphicsLayer { scaleX = sc; scaleY = sc }
+        .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLongClick)
+}
+
+@Composable
 fun Pill(text: String, selected: Boolean, dark: Boolean = false, onClick: () -> Unit) {
-    val fg = if (dark) Color.White else Color.Black
     val shape = RoundedCornerShape(50)
-    Row(
-        Modifier.clip(shape)
-            .border(1.dp, fg.copy(alpha = if (selected) 1f else 0.3f), shape)
-            .background(if (selected) fg else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(text, color = if (selected) (if (dark) Color.Black else Color.White) else fg, fontSize = 13.sp)
+    val bg = when {
+        selected && dark -> Color.White
+        selected -> Ink
+        dark -> Color(0x26FFFFFF)
+        else -> Chip
     }
+    val fg = when {
+        selected && dark -> Ink
+        selected -> Color.White
+        dark -> Color.White
+        else -> Ink
+    }
+    Box(
+        Modifier.clip(shape).background(bg).pressable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)
+    ) { Text(text, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
@@ -203,9 +268,9 @@ fun FilterBar(f: Filters, onChange: (Filters) -> Unit) {
             items(Analyzer.FAMILIES) { (key, swatch) ->
                 val on = f.color == key
                 Box(
-                    Modifier.size(26.dp).clip(CircleShape).background(Color(swatch))
-                        .border(if (on) 3.dp else 1.dp, if (on) Color.Black else Color(0x33000000), CircleShape)
-                        .clickable { onChange(f.copy(color = if (on) null else key)) }
+                    Modifier.size(24.dp).clip(CircleShape).background(Color(swatch))
+                        .border(if (on) 2.dp else 1.dp, if (on) Ink else Color(0x1F000000), CircleShape)
+                        .pressable { onChange(f.copy(color = if (on) null else key)) }
                 )
             }
         }
@@ -220,11 +285,11 @@ fun ClipGrid(
 ) {
     val shown = remember(clips, filters) { applyFilters(clips, filters) }
     LazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Adaptive(165.dp),
+        columns = StaggeredGridCells.Adaptive(160.dp),
         modifier = modifier,
-        contentPadding = PaddingValues(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalItemSpacing = 8.dp
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalItemSpacing = 10.dp
     ) {
         if (header != null) item(span = StaggeredGridItemSpan.FullLine) { header() }
         item(span = StaggeredGridItemSpan.FullLine) { FilterBar(filters, onFilters) }
@@ -236,8 +301,8 @@ fun ClipGrid(
         items(shown.size, key = { shown[it].id }) { i ->
             val c = shown[i]
             Box(
-                Modifier.fillMaxWidth().aspectRatio(ratioOf(c))
-                    .combinedClickable(onClick = { onOpen(c.id) }, onLongClick = { onLongPress(c.id) })
+                Modifier.fillMaxWidth().aspectRatio(ratioOf(c)).clip(RoundedCornerShape(10.dp)).background(Chip)
+                    .pressable(onLongClick = { onLongPress(c.id) }) { onOpen(c.id) }
             ) {
                 AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 if (c.marks.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { c.marks.forEach { drawMark(it) } }
@@ -316,6 +381,7 @@ fun ReelPlayer(link: String, modifier: Modifier) {
     AndroidView(
         factory = { ctx ->
             makeWebView(ctx, onStarted = {}, onFinished = {}).apply {
+                webChromeClient = WebChromeClient()
                 settings.mediaPlaybackRequiresUserGesture = false
                 setBackgroundColor(android.graphics.Color.BLACK)
                 loadUrl(reelEmbed(link) ?: link)
@@ -328,19 +394,45 @@ fun ReelPlayer(link: String, modifier: Modifier) {
 
 @Composable
 fun VideoPlayer(file: File, modifier: Modifier) {
-    AndroidView(
-        factory = { ctx ->
-            VideoView(ctx).apply {
-                setVideoPath(file.path)
-                val mc = MediaController(ctx)
-                mc.setAnchorView(this)
-                setMediaController(mc)
-                setOnPreparedListener { mp -> mp.isLooping = true; start() }
-            }
-        },
-        onRelease = { it.stopPlayback() },
-        modifier = modifier
-    )
+    var playing by remember { mutableStateOf(true) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    Box(modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+        player?.let { if (it.isPlaying) { it.pause(); playing = false } else { it.start(); playing = true } }
+    }) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                            val mp = MediaPlayer()
+                            try {
+                                mp.setDataSource(file.path)
+                                mp.setSurface(Surface(st))
+                                mp.isLooping = true
+                                mp.setOnPreparedListener { it.start() }
+                                mp.prepareAsync()
+                                player = mp
+                            } catch (e: Exception) {
+                                mp.release()
+                            }
+                        }
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            player?.release(); player = null; return true
+                        }
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (!playing) {
+            Box(
+                Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(Color(0xCCFFFFFF)),
+                contentAlignment = Alignment.Center
+            ) { Text("▶", color = Ink, fontSize = 20.sp) }
+        }
+    }
 }
 
 private val PEN_COLORS = listOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFFE53935.toInt())
@@ -352,95 +444,280 @@ fun ClipViewer(
 ) {
     val ctx = LocalContext.current
     var drawing by remember { mutableStateOf(startDrawing && c.kind == "image") }
-    var penColor by remember { mutableStateOf(PEN_COLORS[0]) }
+    var penColor by remember { mutableStateOf(PEN_COLORS[2]) }
     var thick by remember { mutableStateOf(false) }
+    var chrome by remember { mutableStateOf(true) }
+    var editTags by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val wide = isWide()
+    val host = if (c.source.startsWith("http")) (Uri.parse(c.source).host?.removePrefix("www.") ?: "") else ""
+
     Dialog(
         onDismissRequest = { if (drawing) drawing = false else onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val wide = isWide()
         val media: @Composable (Modifier) -> Unit = { mod ->
-            Box(mod, contentAlignment = Alignment.Center) {
+            Box(
+                mod.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { if (!drawing) chrome = !chrome },
+                contentAlignment = Alignment.Center
+            ) {
                 when {
-                    c.kind == "reel" && c.link.isNotEmpty() -> ReelPlayer(c.link, Modifier.fillMaxSize())
-                    c.kind == "video" && c.media.isNotEmpty() -> VideoPlayer(store.mediaOf(c), Modifier.fillMaxSize())
+                    c.kind == "reel" && c.link.isNotEmpty() ->
+                        Box(Modifier.fillMaxHeight().aspectRatio(9f / 16f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+                            ReelPlayer(c.link, Modifier.fillMaxSize())
+                        }
+                    c.kind == "video" && c.media.isNotEmpty() ->
+                        Box(Modifier.aspectRatio(ratioOf(c)).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+                            VideoPlayer(store.mediaOf(c), Modifier.fillMaxSize())
+                        }
                     else -> Box(Modifier.aspectRatio(ratioOf(c))) {
                         DrawableImage(
                             c, store, drawing, penColor, if (thick) 0.018f else 0.008f,
-                            onAdd = { m -> onUpdate(c.copy(marks = c.marks + m)) },
+                            onAdd = { mk -> onUpdate(c.copy(marks = c.marks + mk)) },
                             modifier = Modifier.fillMaxSize()
                         )
-                        if (!drawing) {
-                            Box(
-                                Modifier.align(Alignment.TopEnd).padding(8.dp).size(36.dp).clip(CircleShape)
-                                    .background(Color(0x99000000)).clickable { drawing = true },
-                                contentAlignment = Alignment.Center
-                            ) { Icon(Icons.Filled.Edit, contentDescription = "Çiz", tint = Color.White, modifier = Modifier.size(18.dp)) }
-                        }
                     }
                 }
             }
         }
-        val controls: @Composable () -> Unit = {
+
+        // Taschen-style caption: small sans text under the plate.
+        val caption: @Composable () -> Unit = {
+            val tags = listOfNotNull(
+                if (c.kind == "reel") "Instagram reel" else if (c.kind == "video") "Video" else null,
+                Analyzer.framingLabel(c.framing).takeIf { it.isNotEmpty() },
+                when (c.person) { 1 -> "modelli"; 0 -> "modelsiz"; else -> null }
+            ).joinToString(", ").replaceFirstChar { it.uppercase() }
+            val date = java.text.SimpleDateFormat("d MMMM yyyy", java.util.Locale("tr")).format(java.util.Date(c.added))
+            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    (if (tags.isEmpty()) "Etiket yok" else tags) + "  —  düzenle",
+                    fontSize = 12.sp, color = Ink, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { editTags = true }
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    listOfNotNull(host.takeIf { it.isNotEmpty() }, if (c.kind == "image") "${c.w} × ${c.h}" else null, date, boardName)
+                        .joinToString("  ·  "),
+                    fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(Chip).pressable { onClose() },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Filled.Close, contentDescription = "Kapat", tint = Ink, modifier = Modifier.size(17.dp)) }
+            }
+        }
+
+        val actions: @Composable () -> Unit = {
             if (drawing) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PEN_COLORS.forEach { col ->
                         Box(
-                            Modifier.size(28.dp).clip(CircleShape).background(Color(col))
-                                .border(if (penColor == col) 3.dp else 1.dp, if (penColor == col) Color(0xFF4FC3F7) else Color.Gray, CircleShape)
-                                .clickable { penColor = col }
+                            Modifier.size(26.dp).clip(CircleShape).background(Color(col))
+                                .border(if (penColor == col) 2.dp else 1.dp, if (penColor == col) Ink else Color(0x33000000), CircleShape)
+                                .pressable { penColor = col }
                         )
                     }
-                    Pill(if (thick) "Kalın" else "İnce", true, dark = true) { thick = !thick }
+                    Pill(if (thick) "Kalın" else "İnce", false) { thick = !thick }
                     Spacer(Modifier.weight(1f))
-                    TextButton(enabled = c.marks.isNotEmpty(), onClick = { onUpdate(c.copy(marks = c.marks.dropLast(1))) }) { Text("Geri al", color = Color.White) }
-                    TextButton(enabled = c.marks.isNotEmpty(), onClick = { onUpdate(c.copy(marks = emptyList())) }) { Text("Temizle", color = Color(0xFFFF6B6B)) }
-                    TextButton(onClick = { drawing = false }) { Text("Bitti", color = Color.White, fontWeight = FontWeight.Bold) }
+                    TextButton(enabled = c.marks.isNotEmpty(), onClick = { onUpdate(c.copy(marks = c.marks.dropLast(1))) }) { Text("Geri al", color = Ink) }
+                    TextButton(enabled = c.marks.isNotEmpty(), onClick = { onUpdate(c.copy(marks = emptyList())) }) { Text("Temizle", color = Muted) }
+                    Box(Modifier.clip(RoundedCornerShape(50)).background(Ink).pressable { drawing = false }.padding(horizontal = 16.dp, vertical = 9.dp)) {
+                        Text("Bitti", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    }
                 }
             } else {
-                val host = if (c.source.startsWith("http")) (Uri.parse(c.source).host ?: "") else ""
-                Text(
-                    (if (c.kind == "reel") "Instagram reel" else "${c.w}×${c.h}") +
-                        (if (host.isNotEmpty() && c.kind != "reel") "  ·  $host" else "") +
-                        (if (!c.analyzed) "  ·  etiketleniyor" else ""),
-                    color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    item { Pill("Modelli", c.person == 1, dark = true) { onUpdate(c.copy(person = 1, analyzed = true)) } }
-                    item { Pill("Modelsiz", c.person == 0, dark = true) { onUpdate(c.copy(person = 0, framing = "", analyzed = true)) } }
-                    items(Analyzer.FRAMINGS) { (key, label) ->
-                        Pill(label, c.framing == key, dark = true) { onUpdate(c.copy(framing = key, person = 1, analyzed = true)) }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    TextButton(onClick = { onSimilar(c) }) { Text("Benzer", color = Color.White, fontWeight = FontWeight.Bold) }
-                    TextButton(onClick = { shareClips(ctx, store, listOf(c), boardName) }) { Text("Paylaş", color = Color.White) }
-                    val open = if (c.kind == "reel") c.link else if (host.isNotEmpty()) c.source else ""
+                val open = if (c.kind == "reel") c.link else if (host.isNotEmpty()) c.source else ""
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { onSimilar(c) }) { Text("Benzer", color = Ink, fontWeight = FontWeight.SemiBold) }
+                    if (c.kind == "image") TextButton(onClick = { drawing = true }) { Text("Çiz", color = Ink) }
+                    TextButton(onClick = { shareClips(ctx, store, listOf(c), boardName) }) { Text("Paylaş", color = Ink) }
                     if (open.isNotEmpty()) {
                         TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(open))) }) {
-                            Text(if (c.kind == "reel") "Instagram" else "Kaynak", color = Color.White)
+                            Text(if (c.kind == "reel") "Instagram" else "Kaynak", color = Ink)
                         }
                     }
-                    TextButton(onClick = { onDelete(c) }) { Text("Sil", color = Color(0xFFFF6B6B)) }
-                    TextButton(onClick = onClose) { Text("Kapat", color = Color.White) }
+                    TextButton(onClick = { confirmDelete = true }) { Text("Sil", color = Color(0xFFB3261E)) }
                 }
             }
         }
-        if (wide) {
-            Row(Modifier.fillMaxSize().background(Color.Black)) {
-                media(Modifier.weight(1f).fillMaxHeight())
-                Column(Modifier.width(380.dp).fillMaxHeight(), verticalArrangement = Arrangement.Center) { controls() }
-            }
-        } else {
-            Column(Modifier.fillMaxSize().background(Color.Black)) {
-                media(Modifier.weight(1f).fillMaxWidth())
-                controls()
+
+        val bg by animateColorAsState(if (chrome || drawing) Paper else Color.Black, tween(220), label = "bg")
+        Box(Modifier.fillMaxSize().background(bg)) {
+            if (wide) {
+                Row(Modifier.fillMaxSize()) {
+                    media(Modifier.weight(1f).fillMaxHeight())
+                    AnimatedVisibility(visible = chrome || drawing, enter = fadeIn(), exit = fadeOut()) {
+                        Column(Modifier.width(380.dp).fillMaxHeight().padding(vertical = 24.dp), verticalArrangement = Arrangement.Center) {
+                            if (!drawing) caption()
+                            Spacer(Modifier.height(16.dp))
+                            actions()
+                        }
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    media(Modifier.weight(1f).fillMaxWidth())
+                    AnimatedVisibility(visible = chrome || drawing, enter = fadeIn(), exit = fadeOut()) {
+                        Column(Modifier.navigationBarsPadding()) {
+                            Spacer(Modifier.height(12.dp))
+                            if (!drawing) caption()
+                            actions()
+                        }
+                    }
+                }
             }
         }
+
+        if (editTags) {
+            AlertDialog(
+                onDismissRequest = { editTags = false },
+                title = { Text("Etiketler", fontWeight = FontWeight.Medium) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Pill("Modelli", c.person == 1) { onUpdate(c.copy(person = 1, analyzed = true)) }
+                            Pill("Modelsiz", c.person == 0) { onUpdate(c.copy(person = 0, framing = "", analyzed = true)) }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(Analyzer.FRAMINGS) { (key, label) ->
+                                Pill(label, c.framing == key) { onUpdate(c.copy(framing = key, person = 1, analyzed = true)) }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { editTags = false }) { Text("Tamam", color = Ink) } },
+                containerColor = Paper
+            )
+        }
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("Silinsin mi?") },
+                text = { Text("Bu görsel telefondan silinecek.") },
+                confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete(c) }) { Text("Sil", color = Color(0xFFB3261E)) } },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Vazgeç", color = Ink) } },
+                containerColor = Paper
+            )
+        }
+    }
+}
+
+// ---------- home pieces ----------
+
+fun captionLine(c: Clip): String = listOfNotNull(
+    if (c.kind == "reel") "Reel" else Analyzer.framingLabel(c.framing).takeIf { it.isNotEmpty() },
+    when (c.person) { 1 -> "modelli"; 0 -> "modelsiz"; else -> null },
+    if (c.source.startsWith("http")) Uri.parse(c.source).host?.removePrefix("www.") else null
+).joinToString(", ")
+
+/** Recent saves at their real proportions, snapping one by one, with a small catalogue caption. */
+@Composable
+fun RecentStrip(clips: List<Clip>, store: Store, wide: Boolean, onOpen: (String) -> Unit) {
+    val h = if (wide) 440.dp else 340.dp
+    val state = rememberLazyListState()
+    LazyRow(
+        state = state,
+        flingBehavior = rememberSnapFlingBehavior(state),
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items(clips.size, key = { clips[it].id }) { i ->
+            val c = clips[i]
+            Column(Modifier.width(h * ratioOf(c).coerceIn(0.5f, 1.6f))) {
+                Box(
+                    Modifier.height(h).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Chip)
+                        .pressable { onOpen(c.id) }
+                ) {
+                    AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    if (c.marks.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { c.marks.forEach { drawMark(it) } }
+                    if (c.kind != "image") {
+                        Box(
+                            Modifier.align(Alignment.Center).size(46.dp).clip(CircleShape).background(Color(0xCCFFFFFF)),
+                            contentAlignment = Alignment.Center
+                        ) { Text("▶", color = Ink, fontSize = 16.sp) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row {
+                    Text("%02d".format(i + 1), fontSize = 11.sp, color = Ink, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(8.dp))
+                    Text(captionLine(c), fontSize = 11.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** A board as a fanned stack of prints, the last one blurred with a +N count. */
+@Composable
+fun BoardStack(b: Board, store: Store, onOpen: () -> Unit) {
+    val shown = b.clips.take(4)
+    val more = b.clips.size - 3
+    val rot = listOf(-7f, 4f, -3f, 6f)
+    val df = remember { java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale("tr")) }
+    Column(
+        Modifier.fillMaxWidth().pressable(onClick = onOpen).padding(vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(Modifier.fillMaxWidth().height(190.dp), contentAlignment = Alignment.Center) {
+            if (shown.isEmpty()) {
+                Box(
+                    Modifier.size(120.dp, 160.dp).clip(RoundedCornerShape(14.dp)).border(1.dp, Color(0x22000000), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) { Text("Boş", color = Muted, fontSize = 13.sp) }
+            }
+            val n = shown.size
+            shown.forEachIndexed { i, c ->
+                val dx = (i - (n - 1) / 2f) * 66f
+                Box(
+                    Modifier.offset(x = dx.dp).zIndex(i.toFloat()).rotate(rot[i])
+                        .size(118.dp, 158.dp)
+                        .shadow(10.dp, RoundedCornerShape(14.dp), ambientColor = Color(0x33000000), spotColor = Color(0x33000000))
+                        .clip(RoundedCornerShape(14.dp)).background(Color.White).padding(3.dp).clip(RoundedCornerShape(11.dp))
+                ) {
+                    val overflow = i == 3 && more > 1
+                    AsyncImage(
+                        model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().then(if (overflow) Modifier.blur(14.dp) else Modifier)
+                    )
+                    if (overflow) {
+                        Box(Modifier.fillMaxSize().background(Color(0x55FFFFFF)), contentAlignment = Alignment.Center) {
+                            Text("+$more", fontSize = 26.sp, color = Ink, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(b.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Ink)
+        Text(
+            "${b.clips.size} görsel" + (b.clips.maxOfOrNull { it.added }?.let { "  ·  " + df.format(java.util.Date(it)) } ?: ""),
+            fontSize = 12.sp, color = Muted
+        )
+    }
+}
+
+/** Big, obvious "see all" button. */
+@Composable
+fun SeeAll(text: String = "Tümünü gör", onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).background(Ink).pressable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.width(6.dp))
+        Text("→", color = Color.White, fontSize = 15.sp)
     }
 }
 
@@ -524,19 +801,20 @@ fun FoundRow(scan: ScanState, height: Int = 120) {
             Box(
                 Modifier.height(height.dp)
                     .aspectRatio(if (f.h > 0) (f.w.toFloat() / f.h).coerceIn(0.4f, 2.5f) else 1f)
-                    .border(if (on) 3.dp else 0.dp, Color.Black)
-                    .clickable { if (on) scan.selected.remove(f.candidate) else scan.selected.add(f.candidate) }
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(if (on) 2.5.dp else 0.dp, Ink, RoundedCornerShape(12.dp))
+                    .pressable { if (on) scan.selected.remove(f.candidate) else scan.selected.add(f.candidate) }
             ) {
                 AsyncImage(model = f.file, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 if (on) {
                     Box(
-                        Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp).background(Color.Black),
+                        Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(CircleShape).background(Ink),
                         contentAlignment = Alignment.Center
                     ) { Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(16.dp)) }
                 }
                 Text(
                     "${f.w}×${f.h}", color = Color.White, fontSize = 10.sp,
-                    modifier = Modifier.align(Alignment.BottomStart).background(Color(0x99000000)).padding(horizontal = 4.dp)
+                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x99000000)).padding(horizontal = 5.dp)
                 )
             }
         }
@@ -558,138 +836,6 @@ fun tag(store: Store, c: Clip): Clip {
 }
 
 fun needsTag(c: Clip) = !c.analyzed || c.sig.isEmpty()
-
-// ---------- editorial home: cover flow + shelves ----------
-
-data class Shelf(val key: String, val title: String, val clips: List<Clip>, val filters: Filters?, val boardId: String?)
-
-fun buildShelves(boards: List<Board>): List<Shelf> {
-    val all = boards.flatMap { it.clips }.sortedByDescending { it.added }
-    val out = mutableListOf<Shelf>()
-    boards.filter { it.id != INBOX && it.clips.isNotEmpty() }.forEach {
-        out += Shelf("b:" + it.id, it.name, it.clips.sortedByDescending { c -> c.added }, null, it.id)
-    }
-    all.filter { it.kind != "image" }.let { if (it.isNotEmpty()) out += Shelf("media", "Reels & video", it, Filters(media = true), null) }
-    Analyzer.FRAMINGS.forEach { (k, label) ->
-        val l = all.filter { it.framing == k }
-        if (l.isNotEmpty()) out += Shelf("f:$k", label, l, Filters(framing = k), null)
-    }
-    all.filter { it.person == 0 }.let { if (it.isNotEmpty()) out += Shelf("p0", "Modelsiz", it, Filters(person = 0), null) }
-    Analyzer.FAMILIES.forEach { (k, _) ->
-        val l = all.filter { Analyzer.family(it.color) == k }
-        if (l.size >= 2) out += Shelf("c:$k", Analyzer.familyLabel(k), l, Filters(color = k), null)
-    }
-    return out
-}
-
-fun shelfColor(clips: List<Clip>): Color {
-    val top = clips.map { Analyzer.family(it.color) }.filter { it.isNotEmpty() }
-        .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-    val sw = Analyzer.FAMILIES.firstOrNull { it.first == top }?.second ?: 0xFFBDBDBD.toInt()
-    return Color(sw)
-}
-
-@Composable
-fun CoverFlow(clips: List<Clip>, store: Store, wide: Boolean, onOpen: (String) -> Unit) {
-    if (clips.isEmpty()) return
-    val scope = rememberCoroutineScope()
-    val cardW = if (wide) 270.dp else 200.dp
-    val cardH = cardW * 1.25f
-    val state = rememberPagerState(pageCount = { clips.size })
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(32.dp)).background(Color(0xFF0E0E0E))
-    ) {
-        val side = ((maxWidth - cardW) / 2).coerceAtLeast(0.dp)
-        Column {
-            HorizontalPager(
-                state = state,
-                pageSize = PageSize.Fixed(cardW),
-                contentPadding = PaddingValues(horizontal = side),
-                modifier = Modifier.fillMaxWidth().padding(top = 26.dp).height(cardH)
-            ) { page ->
-                val c = clips[page]
-                val off = (state.currentPage - page) + state.currentPageOffsetFraction
-                val a = kotlin.math.abs(off)
-                Box(
-                    Modifier.zIndex(-a)
-                        .graphicsLayer {
-                            rotationY = (off * 42f).coerceIn(-62f, 62f)
-                            translationX = off * size.width * 0.42f
-                            val sc = 1f - (a * 0.13f).coerceAtMost(0.32f)
-                            scaleX = sc
-                            scaleY = sc
-                            alpha = (1f - a * 0.16f).coerceIn(0.3f, 1f)
-                            cameraDistance = 16f * density
-                        }
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable {
-                            if (page == state.currentPage) onOpen(c.id)
-                            else scope.launch { state.animateScrollToPage(page) }
-                        }
-                ) {
-                    AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    if (c.marks.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { c.marks.forEach { drawMark(it) } }
-                }
-            }
-            val cur = clips.getOrNull(state.currentPage)
-            val host = cur?.source?.let { if (it.startsWith("http")) Uri.parse(it).host?.removePrefix("www.") else null }
-            val caption = listOfNotNull(
-                if (cur?.kind == "reel") "Reel" else cur?.framing?.let { Analyzer.framingLabel(it) }?.takeIf { it.isNotEmpty() },
-                host
-            ).joinToString("  ·  ")
-            Text(
-                caption.ifEmpty { "Son kaydedilenler" },
-                color = Color(0xCCFFFFFF), fontSize = 13.sp,
-                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 14.dp, bottom = 18.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun ShelfRow(shelf: Shelf, store: Store, wide: Boolean, onHeader: () -> Unit, onOpen: (String) -> Unit) {
-    val coverH = if (wide) 210.dp else 150.dp
-    val bar = remember(shelf.clips) { shelfColor(shelf.clips) }
-    Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
-        Row(
-            Modifier.fillMaxWidth().clickable(onClick = onHeader).padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(shelf.title, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.weight(1f))
-            Text("${shelf.clips.size} görsel", color = Color.Gray, fontSize = 13.sp)
-            Text("   ›", color = Color.Gray, fontSize = 18.sp)
-        }
-        Box(Modifier.fillMaxWidth().height(coverH + 22.dp)) {
-            LazyRow(contentPadding = PaddingValues(horizontal = 22.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(shelf.clips.take(24), key = { it.id }) { c ->
-                    Box(
-                        Modifier.height(coverH).aspectRatio(ratioOf(c).coerceIn(0.62f, 1.4f))
-                            .clip(RoundedCornerShape(3.dp)).clickable { onOpen(c.id) }
-                    ) {
-                        AsyncImage(model = store.fileOf(c), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        if (c.marks.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { c.marks.forEach { drawMark(it) } }
-                        if (c.kind != "image") {
-                            Text(
-                                "▶", color = Color.White, fontSize = 11.sp,
-                                modifier = Modifier.align(Alignment.TopStart).padding(5.dp).background(Color(0x99000000)).padding(horizontal = 5.dp)
-                            )
-                        }
-                    }
-                }
-            }
-            // the shelf: a translucent bar in the shelf's dominant colour, like a ledge the images sit in
-            Box(
-                Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp).fillMaxWidth().height(coverH * 0.42f)
-                    .clip(RoundedCornerShape(10.dp)).background(bar.copy(alpha = 0.55f))
-            ) {
-                Box(Modifier.align(Alignment.CenterStart).padding(start = 9.dp).size(7.dp).clip(CircleShape).background(Color(0xB3FFFFFF)))
-                Box(Modifier.align(Alignment.CenterEnd).padding(end = 9.dp).size(7.dp).clip(CircleShape).background(Color(0xB3FFFFFF)))
-            }
-        }
-    }
-}
 
 @Composable
 fun isWide(): Boolean = LocalConfiguration.current.screenWidthDp >= 600

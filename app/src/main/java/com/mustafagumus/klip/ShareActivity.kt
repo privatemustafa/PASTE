@@ -16,6 +16,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.animation.scaleIn
+import androidx.compose.ui.unit.em
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -145,30 +148,35 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
         // Scrim: tap outside to close.
         AnimatedVisibility(visible = shown, enter = fadeIn(), exit = fadeOut()) {
             Box(
-                Modifier.fillMaxSize().background(Color(0x77000000))
+                Modifier.fillMaxSize().background(Color(0x40000000))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { if (!saving) close() }
             )
         }
         AnimatedVisibility(
             visible = shown,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
-            exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(220))
+            enter = slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { it } +
+                scaleIn(spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.97f) + fadeIn(tween(160)),
+            exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(180))
         ) {
         Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                .background(Color.White)
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 8.dp)
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(30.dp))
+                .background(Color(0xE6F7F6F3))
+                .border(1.dp, Color(0x80FFFFFF), RoundedCornerShape(30.dp))
                 .pointerInput(Unit) { detectTapGestures { } }
-                .navigationBarsPadding()
-                .padding(16.dp)
+                .padding(20.dp)
         ) {
-            Box(Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFDDDDDD)))
+            Box(Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x26000000)))
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (reel) "Reel'i kaydet" else "Klip'e kaydet", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                Text(if (reel) "Reel'i kaydet" else "Klip'e kaydet", fontWeight = FontWeight.Medium, fontSize = 22.sp, letterSpacing = (-0.02).em, color = Ink, modifier = Modifier.weight(1f))
                 if (inc is Incoming.Link && !reel) {
-                    TextButton(onClick = { onOpenApp(pageUrl) }) { Text("Uygulamada aç", color = Color.Black) }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50)).background(Chip).pressable { onOpenApp(pageUrl) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) { Text("Uygulamada aç", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                 }
             }
 
@@ -176,15 +184,15 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                 is Incoming.Link -> {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
                         if (scan.scanning || !scan.done) {
-                            CircularProgressIndicator(Modifier.size(14.dp), color = Color.Black, strokeWidth = 2.dp)
+                            CircularProgressIndicator(Modifier.size(14.dp), color = Ink, strokeWidth = 1.5.dp)
                             Spacer(Modifier.width(8.dp))
                         }
                         Text(
                             if (!scan.done && !scan.scanning) "Sayfa açılıyor…" else scan.status,
-                            fontSize = 12.sp, color = Color.DarkGray, modifier = Modifier.weight(1f)
+                            fontSize = 13.sp, color = Muted, modifier = Modifier.weight(1f)
                         )
                         if (scan.done && !scan.scanning) {
-                            TextButton(onClick = { webView?.let { scan.scan(it, prescroll = true) } }) { Text("Tekrar tara", color = Color.Black) }
+                            TextButton(onClick = { webView?.let { scan.scan(it, prescroll = true) } }) { Text("Tekrar tara", color = Ink) }
                         }
                     }
                     if (reel) {
@@ -192,7 +200,7 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                         if (cover != null) {
                             AsyncImage(
                                 model = cover.file, contentDescription = null, contentScale = ContentScale.Crop,
-                                modifier = Modifier.padding(vertical = 6.dp).height(180.dp).width(110.dp).clip(RoundedCornerShape(6.dp))
+                                modifier = Modifier.padding(vertical = 6.dp).height(190.dp).width(110.dp).clip(RoundedCornerShape(12.dp))
                             )
                         }
                         Text("Klip'te açınca uygulamanın içinde oynar.", fontSize = 12.sp, color = Color.Gray)
@@ -204,13 +212,13 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                             val isVideo = ctx.contentResolver.getType(u)?.startsWith("video/") == true
                             if (isVideo) {
                                 Box(
-                                    Modifier.height(150.dp).width(110.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF1E1E1E)),
+                                    Modifier.height(150.dp).width(110.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1E1E1E)),
                                     contentAlignment = Alignment.Center
                                 ) { Text("▶ Video", color = Color.White) }
                             } else {
                                 AsyncImage(
                                     model = u, contentDescription = null, contentScale = ContentScale.Crop,
-                                    modifier = Modifier.height(150.dp).width(110.dp).clip(RoundedCornerShape(6.dp))
+                                    modifier = Modifier.height(150.dp).width(110.dp).clip(RoundedCornerShape(12.dp))
                                 )
                             }
                         }
@@ -229,8 +237,9 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
             }
             Button(
                 enabled = count > 0 && !saving,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Black),
-                modifier = Modifier.fillMaxWidth().height(50.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink, disabledContainerColor = Color(0x33000000)),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().height(54.dp),
                 onClick = {
                     saving = true
                     val target = boardId
@@ -274,8 +283,8 @@ fun ShareSheet(inc: Incoming, store: Store, onDone: () -> Unit, onOpenApp: (Stri
                 if (saving) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                 else Text(if (reel) "Kaydet" else if (count > 0) "Kaydet ($count)" else "Kaydet")
             }
-            OutlinedButton(onClick = { close() }, enabled = !saving, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                Text("Vazgeç", color = Color.Black)
+            TextButton(onClick = { close() }, enabled = !saving, modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                Text("Vazgeç", color = Muted, fontSize = 15.sp)
             }
         }
     }
